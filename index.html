@@ -1,0 +1,1164 @@
+<!DOCTYPE html>
+<html lang="ko" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>시크릿DNS ARM버전 (비공식) — 감청 장비가 읽는 두 곳, DNS와 SNI만 막습니다</title>
+  <link rel="icon" type="image/png" href="https://i.postimg.cc/xXBnn5NG/23-20261110135446.png" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Noto Sans KR"', 'Inter', 'sans-serif'],
+            mono: ['"JetBrains Mono"', 'monospace'],
+          },
+          colors: {
+            bgMain: '#0d0b08',
+            bgCard: '#15120d',
+            bgCardHover: '#1e1911',
+            goldAccent: '#fbbf24',
+            goldBright: '#fcd34d',
+            amberDeep: '#d97706',
+            emeraldAccent: '#10b981',
+            dangerAccent: '#ef4444',
+          },
+          animation: {
+            'float-slow': 'float 5s ease-in-out infinite',
+            'float-delayed': 'float 6s ease-in-out 2s infinite',
+            'pulse-glow': 'pulseGlow 3s ease-in-out infinite',
+          },
+          keyframes: {
+            float: {
+              '0%, 100%': { transform: 'translateY(0px)' },
+              '50%': { transform: 'translateY(-8px)' },
+            },
+            pulseGlow: {
+              '0%, 100%': { opacity: 0.6 },
+              '50%': { opacity: 1 },
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body {
+      background-color: #0d0b08;
+      color: #f8fafc;
+      overflow-x: hidden;
+    }
+
+    /* 따뜻한 앰버/노란빛 도트/그리드 배경 */
+    .hero-bg-pattern {
+      background-image: 
+        radial-gradient(circle at 75% 35%, rgba(251, 191, 36, 0.11) 0%, transparent 48%),
+        radial-gradient(circle at 20% 20%, rgba(217, 119, 6, 0.08) 0%, transparent 42%),
+        radial-gradient(rgba(251, 191, 36, 0.13) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 28px 28px;
+    }
+
+    .diagram-grid {
+      background-size: 24px 24px;
+      background-image: 
+        linear-gradient(to right, rgba(251, 191, 36, 0.04) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(251, 191, 36, 0.04) 1px, transparent 1px);
+    }
+
+    .gold-btn-glow {
+      box-shadow: 0 0 24px rgba(251, 191, 36, 0.35);
+      transition: all 0.2s ease;
+    }
+    .gold-btn-glow:hover {
+      box-shadow: 0 0 32px rgba(251, 191, 36, 0.58);
+      transform: translateY(-1px);
+    }
+
+    /* 패킷 이동 애니메이션 (좌우 노드 박스 27%~73% 사이 점선 트랙 위에서만 이동하도록 겹침 방지) */
+    @keyframes packetFlow {
+      0% { left: 27%; opacity: 0; transform: translate(-50%, -50%) scale(0.92); }
+      14% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+      50% { left: 50%; opacity: 1; transform: translate(-50%, -50%) scale(1); }
+      86% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+      100% { left: 73%; opacity: 0; transform: translate(-50%, -50%) scale(0.92); }
+    }
+
+    .packet-animate-dns {
+      animation: packetFlow 3.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+    .packet-animate-sni {
+      animation: packetFlow 3.4s cubic-bezier(0.4, 0, 0.2, 1) 1.2s infinite;
+    }
+
+    /* 스크롤바 커스텀 */
+    ::-webkit-scrollbar {
+      width: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0d0b08;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #2e261b;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #453928;
+    }
+  </style>
+</head>
+<body class="antialiased selection:bg-goldAccent/30 selection:text-goldBright">
+
+  <!-- 1. 상단 Sticky 내비게이션 바 -->
+  <header class="sticky top-0 z-50 border-b border-stone-800/80 bg-[#0d0b08]/85 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl items-center justify-between px-4 py-3.5 sm:px-6">
+      <!-- 좌측 로고 -->
+      <a href="#" class="flex items-center gap-2.5 group">
+        <img src="https://i.postimg.cc/xXBnn5NG/23-20261110135446.png" alt="시크릿DNS ARM 아이콘" class="h-8 w-8 rounded-lg object-cover shadow-md shadow-amber-500/25" />
+        <span class="text-lg font-extrabold tracking-tight text-white">시크릿DNS <span class="text-goldAccent">ARM</span></span>
+        <span class="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-200">비공식</span>
+      </a>
+
+      <!-- 우측 메뉴 및 다운로드 버튼 -->
+      <div class="flex items-center gap-6">
+        <nav class="hidden md:flex items-center gap-7 text-sm font-medium text-stone-300">
+          <a href="#principle" class="hover:text-goldBright transition-colors">원리</a>
+          <a href="#features" class="hover:text-goldBright transition-colors">기능</a>
+          <a href="#fragmentation" class="hover:text-goldBright transition-colors">파편화 모드</a>
+          <a href="#faq" class="hover:text-goldBright transition-colors">질문</a>
+        </nav>
+
+        <div class="flex items-center gap-2.5">
+          <a href="https://secretdns.kilho.net/" target="_blank" rel="noopener noreferrer"
+             class="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-stone-700/80 bg-[#17130d] px-3 py-1.5 text-xs font-medium text-stone-300 hover:border-amber-500/50 hover:text-goldBright transition-colors">
+            <svg class="h-3.5 w-3.5 text-amber-400/80" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+            </svg>
+            길호넷 원본
+          </a>
+          <a href="https://drive.google.com/file/d/1WlY7raH4dmuUt9Xqmq64t3hvdCzawYr5/view?usp=drive_link" target="_blank" rel="noopener noreferrer"
+             class="gold-btn-glow rounded-lg bg-goldAccent px-4 py-1.5 text-sm font-bold text-stone-950 hover:bg-goldBright">
+            다운로드
+          </a>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- 2. 히어로 섹션 -->
+  <section class="hero-bg-pattern relative border-b border-stone-800/70 pt-12 pb-16 sm:pt-16 sm:pb-20">
+    <div class="mx-auto max-w-6xl px-4 sm:px-6">
+      <div class="grid grid-cols-1 items-center gap-12 lg:grid-cols-12">
+        
+        <!-- 좌측 텍스트 영역 (7컬럼) -->
+        <div class="lg:col-span-7">
+          <!-- 상단 뱃지 그룹 -->
+          <div class="mb-6 flex flex-wrap gap-2">
+            <span class="rounded-full border border-goldAccent/40 bg-goldAccent/15 px-3 py-1 text-xs font-semibold text-goldBright">Windows ARM64 ONLY</span>
+            <span class="rounded-full border border-stone-700/80 bg-[#1a150e] px-3 py-1 text-xs font-medium text-stone-300">드라이버 불필요</span>
+            <span class="rounded-full border border-stone-700/80 bg-[#1a150e] px-3 py-1 text-xs font-medium text-stone-300">DNS over HTTPS</span>
+            <span class="rounded-full border border-stone-700/80 bg-[#1a150e] px-3 py-1 text-xs font-medium text-stone-300">SNI 파편화</span>
+          </div>
+
+          <!-- 메인 헤드라인 -->
+          <h1 class="text-4xl font-extrabold leading-[1.2] tracking-tight text-white sm:text-5xl lg:text-[54px]">
+            감청 장비가 읽는 두 곳,<br />
+            <span class="bg-gradient-to-r from-amber-300 via-yellow-400 to-amber-500 bg-clip-text text-transparent">DNS와 SNI</span>만<br />
+            막습니다.
+          </h1>
+
+          <!-- 서브 설명 -->
+          <p class="mt-6 max-w-xl text-base leading-relaxed text-stone-300 sm:text-lg">
+            커널 드라이버(WinDivert) 없이 Python 표준 라이브러리 기반 <strong class="font-semibold text-white">로컬 프록시(127.0.0.1)</strong>로 동작하여, 서피스·스냅드래곤 X 등 <strong class="font-semibold text-goldBright">ARM64 윈도우</strong>에서도 오류 없이 완벽하게 작동하는 비공식 시크릿DNS입니다.
+          </p>
+
+          <!-- CTA 버튼 및 비공식/길호넷 안내 영역 -->
+          <div class="mt-8 flex flex-col gap-4 sm:flex-row sm:items-center">
+            <div class="flex shrink-0 flex-wrap items-center gap-3">
+              <a href="https://drive.google.com/file/d/1WlY7raH4dmuUt9Xqmq64t3hvdCzawYr5/view?usp=drive_link" target="_blank" rel="noopener noreferrer"
+                 class="gold-btn-glow inline-flex items-center gap-2 rounded-xl bg-goldAccent px-5 py-3.5 text-base font-bold text-stone-950 hover:bg-goldBright">
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                </svg>
+                무료 다운로드
+              </a>
+              <a href="#principle"
+                 class="inline-flex items-center gap-2 rounded-xl border border-stone-700 bg-[#17130d] px-5 py-3.5 text-base font-semibold text-stone-200 hover:border-amber-500/50 hover:bg-[#211b12] transition-colors">
+                동작 원리 보기
+              </a>
+            </div>
+
+            <!-- 동작 원리 보기 옆 비공식 안내 & 길호넷 링크 -->
+            <div class="rounded-xl border border-amber-500/25 bg-[#16120b]/90 px-3.5 py-2.5 text-xs leading-relaxed text-stone-300">
+              <p>
+                시크릿DNS ARM은 길호넷에서 만든 앱이 아니며, <strong class="font-semibold text-goldBright">고기를 굽는 마술사</strong> 개인이 만든 비공식 앱입니다.
+                일반 x86/x64 PC 버전은 <a href="https://secretdns.kilho.net/" target="_blank" rel="noopener noreferrer" class="font-bold text-goldAccent underline decoration-amber-400/60 underline-offset-2 hover:text-goldBright">길호넷 공식 홈페이지(secretdns.kilho.net)</a>에서 다운로드해 주십시오.
+              </p>
+            </div>
+          </div>
+
+          <!-- 하단 메타 정보 -->
+          <p class="mt-4 text-xs text-stone-400">
+            최신 v1.0 · 개발자: <span class="text-stone-200 font-medium">고기를 굽는 마술사</span> · 커널 드라이버 설치 없음 · 시스템 프록시 자동 등록/복구
+          </p>
+        </div>
+
+        <!-- 우측 프로그램 GUI 목업 카드 (5컬럼) -->
+        <div class="relative lg:col-span-5 flex justify-center">
+          <!-- 배경 은은한 노란빛 후광 -->
+          <div class="absolute -inset-4 rounded-3xl bg-gradient-to-tr from-amber-500/20 via-yellow-500/10 to-transparent blur-2xl"></div>
+
+          <!-- 플로팅 뱃지 1 (좌상단) -->
+          <div class="animate-float-slow absolute -left-2 top-14 z-20 hidden sm:flex items-center gap-2 rounded-xl border border-stone-700/90 bg-[#17130d]/95 px-3.5 py-2 shadow-xl backdrop-blur-md">
+            <span class="h-2.5 w-2.5 rounded-full bg-goldAccent shadow-[0_0_8px_#fbbf24]"></span>
+            <span class="text-xs font-bold text-stone-200">DNS · 암호화(DoH)</span>
+          </div>
+
+          <!-- 플로팅 뱃지 2 (우상단) -->
+          <div class="animate-float-delayed absolute -right-2 top-24 z-20 hidden sm:flex items-center gap-2 rounded-xl border border-stone-700/90 bg-[#17130d]/95 px-3.5 py-2 shadow-xl backdrop-blur-md">
+            <span class="h-2.5 w-2.5 rounded-full bg-amber-500 shadow-[0_0_8px_#f59e0b]"></span>
+            <span class="text-xs font-bold text-stone-200">No Driver · ARM64</span>
+          </div>
+
+          <!-- 플로팅 뱃지 3 (우하단) -->
+          <div class="animate-float-slow absolute -right-2 bottom-12 z-20 hidden sm:flex items-center gap-2 rounded-xl border border-stone-700/90 bg-[#17130d]/95 px-3.5 py-2 shadow-xl backdrop-blur-md">
+            <span class="h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]"></span>
+            <span class="text-xs font-bold text-stone-200">SNI · 파편화</span>
+          </div>
+
+          <!-- 실제 secret_dns_arm.py GUI 재현 카드 -->
+          <div class="relative z-10 w-full max-w-[360px] overflow-hidden rounded-2xl border border-stone-700/90 bg-[#18140e] shadow-2xl">
+            <!-- 윈도우 타이틀바 -->
+            <div class="flex items-center justify-between border-b border-stone-800 bg-[#100d09] px-4 py-2.5">
+              <div class="flex items-center gap-2">
+                <span class="flex h-4 w-4 items-center justify-center rounded bg-amber-500 text-[10px] font-bold text-stone-950">🛡</span>
+                <span class="text-xs font-bold text-stone-200">시크릿DNS ARM버전 (비공식)</span>
+              </div>
+              <div class="flex items-center gap-2 text-stone-500 text-xs">
+                <span>—</span>
+                <span>□</span>
+                <span>✕</span>
+              </div>
+            </div>
+
+            <!-- 앱 헤더 & 탭 바 -->
+            <div class="bg-[#1c1710] px-4 pt-3">
+              <div class="flex items-center justify-between text-[11px] text-stone-400 mb-2.5">
+                <span>개발자: 고기를 굽는 마술사</span>
+                <span class="font-mono text-goldAccent">v1.0</span>
+              </div>
+              <div class="flex gap-1 border-b border-stone-700/80 text-xs font-medium">
+                <span class="rounded-t-md border-t border-x border-stone-700 bg-[#241e15] px-3 py-1.5 text-white font-semibold">홈</span>
+                <span class="px-2.5 py-1.5 text-stone-400">SNI 파편화</span>
+                <span class="px-2.5 py-1.5 text-stone-400">DNS</span>
+                <span class="px-2.5 py-1.5 text-stone-400">로그</span>
+              </div>
+            </div>
+
+            <!-- 앱 본문 (인터랙티브 미니 토글 지원!) -->
+            <div class="bg-[#241e15] p-5 text-center">
+              <!-- 원형 ON/OFF 상태창 (Tkinter Canvas 재현) -->
+              <button id="mockupToggleCircle" onclick="toggleMockupApp()" title="클릭하여 상태 전환 테스트"
+                      class="mx-auto flex h-28 w-28 flex-col items-center justify-center rounded-full bg-[#2e9e4f] text-white shadow-lg shadow-black/40 transition-all duration-300 hover:scale-105 cursor-pointer">
+                <span id="mockupCircleText" class="text-2xl font-extrabold tracking-wider">ON</span>
+                <span class="mt-0.5 text-[10px] opacity-85">클릭 테스트</span>
+              </button>
+
+              <p id="mockupStatusLabel" class="mt-3 text-sm font-bold text-[#4ade80]">
+                보호 중 (127.0.0.1:8080)
+              </p>
+
+              <!-- 시작하기 / 중지하기 버튼 -->
+              <button id="mockupActionBtn" onclick="toggleMockupApp()"
+                      class="mt-3 w-full rounded-lg bg-[#c62828] py-2.5 text-sm font-bold text-white shadow transition-colors hover:opacity-90">
+                중지하기
+              </button>
+
+              <!-- 요약 정보 -->
+              <div class="mt-3.5 rounded-lg bg-stone-950/60 px-3 py-2 text-[11px] text-stone-300">
+                <div>DNS: <span class="text-goldAccent font-semibold">Cloudflare</span> &nbsp;|&nbsp; SNI 파편화: <span class="text-emerald-400 font-semibold">기본 (추천)</span></div>
+                <div class="mt-1 text-[10px] text-stone-400">처리한 접속 142 · SNI 분할 98 · DNS 조회 44</div>
+              </div>
+            </div>
+
+            <!-- 하단 상태바 -->
+            <div class="flex items-center justify-between border-t border-stone-800 bg-[#100d09] px-4 py-2 text-[11px] text-stone-400">
+              <span>버전 1.0 (ARM64)</span>
+              <span class="text-emerald-400">● 시스템 프록시 활성</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 하단 VPN 아님 안내 배너 박스 -->
+      <div class="mt-12 rounded-xl border border-stone-800 bg-[#14110c]/90 px-5 py-4 backdrop-blur-sm">
+        <p class="text-sm leading-relaxed text-stone-300">
+          <strong class="font-bold text-white">시크릿DNS ARM은 VPN이 아닙니다.</strong>
+          <span class="ml-1 text-stone-400">IP 주소를 숨기거나 트래픽 전체를 암호화하지 않습니다. 감청에 쓰이는 DNS와 SNI, 두 곳만 내 컴퓨터 내부의 로컬 프록시(127.0.0.1)에서 가볍게 처리합니다.</span>
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. 원리 섹션 (Sticky Scrollytelling 구조) -->
+  <section id="principle" class="relative border-b border-stone-800/70">
+    <!-- 스크롤 높이를 확보하여 화면이 고정된 상태로 01~06단계를 순차 탐색 -->
+    <div id="principleScrollTrack" class="relative lg:h-[400vh]">
+      <div class="lg:sticky lg:top-14 lg:flex lg:min-h-[calc(100vh-3.5rem)] lg:flex-col lg:justify-center py-14 lg:py-8">
+        <div class="mx-auto w-full max-w-6xl px-4 sm:px-6">
+          
+          <!-- 섹션 타이틀 -->
+          <div class="mx-auto max-w-2xl text-center">
+            <h2 class="text-2xl font-extrabold leading-tight tracking-tight text-white sm:text-4xl">
+              사이트에 들어갈 때, 컴퓨터는 두 가지를<br class="hidden sm:inline" /> 평문으로 내보냅니다
+            </h2>
+            <p class="mt-2 text-xs text-stone-400 sm:text-sm">
+              아래로 스크롤하면 01단계부터 06단계까지 원리가 순서대로 전환됩니다.
+            </p>
+          </div>
+
+          <!-- 좌우 2단 인터랙티브 레이아웃 -->
+          <div class="mt-8 grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-center">
+            
+            <!-- 좌측: 인터랙티브 패킷 시뮬레이터 카드 (7컬럼) -->
+            <div class="lg:col-span-7">
+              <div class="overflow-hidden rounded-2xl border border-stone-800 bg-[#14110c] p-5 shadow-2xl sm:p-6">
+                
+                <!-- 시뮬레이터 상단 헤더 & 토글 버튼 -->
+                <div class="flex items-center justify-between pb-4">
+                  <div class="flex items-center gap-2.5">
+                    <span id="simStatusDot" class="h-2.5 w-2.5 rounded-full bg-red-500 shadow-[0_0_8px_#ef4444]"></span>
+                    <span id="simStatusTitle" class="text-sm font-bold text-white">일반 연결</span>
+                    <span id="simStepChip" class="rounded bg-stone-800 px-2 py-0.5 font-mono text-[11px] font-semibold text-stone-300">STEP 01</span>
+                  </div>
+
+                  <button id="simToggleBtn" onclick="toggleSimMode()"
+                          class="inline-flex items-center gap-2 rounded-lg border border-stone-700 bg-stone-800/90 px-3.5 py-1.5 text-xs font-bold text-stone-300 transition-all hover:border-amber-500/50">
+                    <svg id="simLockIcon" class="h-3.5 w-3.5 text-stone-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                      <path d="M7 11V7a5 5 0 0 1 9.9-1"></path>
+                    </svg>
+                    <span id="simToggleText">보호 켜기</span>
+                  </button>
+                </div>
+
+                <!-- 다이어그램 캔버스 영역 (오브젝트 겹침 방지를 위해 명확한 영역 분리) -->
+                <div class="diagram-grid relative rounded-xl border border-stone-800/90 bg-[#0d0a07] p-4 sm:p-6">
+                  
+                  <div class="relative flex h-60 items-center justify-between sm:h-64">
+                    
+                    <!-- 좌측 노드: 내 컴퓨터 (고정 폭으로 패킷 이동 공간 침범 방지) -->
+                    <div class="z-20 flex w-[104px] shrink-0 flex-col items-center sm:w-[126px]">
+                      <div class="w-full rounded-xl border border-stone-700/90 bg-[#19150f] p-3 text-center shadow-lg">
+                        <svg class="mx-auto h-5 w-5 text-stone-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                          <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                          <line x1="8" y1="21" x2="16" y2="21"></line>
+                          <line x1="12" y1="17" x2="12" y2="21"></line>
+                        </svg>
+                        <div class="mt-1.5 text-xs font-bold text-white">내 컴퓨터</div>
+                        <div id="simClientSub" class="mt-0.5 font-mono text-[10px] leading-tight text-stone-400">IP 203.0.113.7</div>
+                      </div>
+                    </div>
+
+                    <!-- 중앙 감청 장비 (DPI) 점선 프레임 (상단 타이틀과 하단 뱃지를 위/아래 끝에 배치하여 중앙 트랙과 겹침 제거) -->
+                    <div class="pointer-events-none absolute inset-y-1 left-1/2 z-10 flex w-[150px] -translate-x-1/2 flex-col items-center justify-between sm:w-[176px]">
+                      <div id="dpiBox" class="flex h-full w-full flex-col items-center justify-between rounded-xl border border-dashed border-red-500/45 bg-red-500/[0.03] px-2 py-2.5 transition-colors duration-300">
+                        <div class="flex items-center gap-1.5 text-center">
+                          <svg id="dpiEyeIcon" class="h-3.5 w-3.5 shrink-0 text-red-400 transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                          </svg>
+                          <span class="text-[11px] font-bold text-stone-200">감청 장비(DPI)</span>
+                        </div>
+                        <div id="dpiBadgeText" class="rounded bg-red-500/20 px-2 py-0.5 text-[10px] font-semibold text-red-300">
+                          패킷 감청 중
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- 우측 노드 그룹: 상단 DNS 서버 & 하단 HTTPS 웹사이트 -->
+                    <div class="z-20 flex h-full w-[112px] shrink-0 flex-col justify-between py-4 sm:w-[136px]">
+                      <!-- 상단 DNS 서버 (top ~31% 트랙과 정렬) -->
+                      <div id="simDnsNode" class="w-full rounded-xl border border-stone-700/90 bg-[#19150f] p-2.5 text-center shadow-lg transition-colors">
+                        <div id="simDnsNodeTitle" class="text-[11px] font-bold text-stone-200 sm:text-xs">평소 DNS 서버</div>
+                        <div class="mt-0.5 text-[10px] text-stone-400">주소 → IP</div>
+                      </div>
+
+                      <!-- 하단 웹사이트 서버 (top ~69% 트랙과 정렬) -->
+                      <div class="w-full rounded-xl border border-stone-700/90 bg-[#19150f] p-2.5 text-center shadow-lg">
+                        <div class="text-[11px] font-bold text-white sm:text-xs">example.com</div>
+                        <div class="mt-0.5 text-[10px] text-stone-400">HTTPS</div>
+                      </div>
+                    </div>
+
+                    <!-- 가로 점선 연결 트랙 (양쪽 박스 안쪽 경계 사이 104px~136px 여백으로 제한) -->
+                    <!-- 상단 DNS 트랙 -->
+                    <div id="trackDns" class="pointer-events-none absolute left-[104px] right-[112px] top-[31%] z-0 border-t border-dashed border-stone-700/90 transition-opacity duration-300 sm:left-[126px] sm:right-[136px]">
+                      <span class="absolute -top-4 left-1.5 font-mono text-[9px] font-semibold text-stone-500">DNS</span>
+                    </div>
+                    <div id="packetDns" class="packet-animate-dns pointer-events-none absolute top-[31%] z-30 whitespace-nowrap rounded-md border border-red-500/70 bg-[#1f1215] px-2 py-0.5 font-mono text-[10px] font-semibold text-red-300 shadow-lg sm:px-2.5 sm:py-1 sm:text-[11px]">
+                      example.com ?
+                    </div>
+
+                    <!-- 하단 SNI 트랙 -->
+                    <div id="trackSni" class="pointer-events-none absolute left-[104px] right-[112px] top-[69%] z-0 border-t border-dashed border-stone-700/90 transition-opacity duration-300 sm:left-[126px] sm:right-[136px]">
+                      <span class="absolute -top-4 left-1.5 font-mono text-[9px] font-semibold text-stone-500">SNI</span>
+                    </div>
+                    <div id="packetSni" class="packet-animate-sni pointer-events-none absolute top-[69%] z-30 whitespace-nowrap rounded-md border border-red-500/70 bg-[#1f1215] px-2 py-0.5 font-mono text-[10px] font-semibold text-red-300 shadow-lg sm:px-2.5 sm:py-1 sm:text-[11px]">
+                      SNI: example.com
+                    </div>
+                  </div>
+
+                  <!-- 하단 감청 장비에 보이는 것 요약 테이블 -->
+                  <div class="mt-3 border-t border-stone-800/90 pt-3">
+                    <div class="mb-1.5 text-[11px] font-semibold text-stone-400">감청 장비에 보이는 것</div>
+                    <div class="space-y-1 font-mono text-xs">
+                      <div class="flex items-center gap-4">
+                        <span class="w-8 text-stone-500">DNS</span>
+                        <span id="summaryDnsView" class="text-red-400">example.com — 그대로 읽힘</span>
+                      </div>
+                      <div class="flex items-center gap-4">
+                        <span class="w-8 text-stone-500">SNI</span>
+                        <span id="summarySniView" class="text-red-400">example.com — 그대로 읽힘</span>
+                      </div>
+                      <div class="flex items-center gap-4">
+                        <span class="w-8 text-stone-500">IP</span>
+                        <span class="text-stone-500">203.0.113.7 (그대로 보임)</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mt-3 flex items-center justify-between text-[11px] text-stone-500">
+                  <span>동작을 단순화한 그림입니다. 실제 네트워크 설정을 바꾸지 않습니다.</span>
+                  <span id="scrollStepIndicator" class="font-mono text-goldAccent font-semibold">1 / 6 단계</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 우측: 01~06 단계별 설명 리스트 (스크롤 연동 + 클릭 시 해당 스크롤 위치로 이동) -->
+            <div class="lg:col-span-5">
+              <div class="space-y-1.5">
+                <!-- Step 01 -->
+                <div onclick="scrollToStep(1)" id="step-1"
+                     class="step-item cursor-pointer border-l-2 border-red-500 pl-4 py-2 transition-all">
+                  <div class="font-mono text-[11px] font-bold text-red-400">01</div>
+                  <h3 class="text-base font-bold text-white">주소를 묻는 DNS 질의</h3>
+                  <p class="mt-1 text-xs leading-relaxed text-stone-300 sm:text-[13px]">
+                    브라우저는 먼저 사이트 주소를 IP로 바꿔 달라고 DNS 서버에 묻습니다. 이 질의는 평소 암호화되지 않습니다.
+                  </p>
+                </div>
+
+                <!-- Step 02 -->
+                <div onclick="scrollToStep(2)" id="step-2"
+                     class="step-item cursor-pointer border-l-2 border-stone-800 pl-4 py-2 opacity-50 hover:opacity-85 transition-all">
+                  <div class="font-mono text-[11px] font-bold text-stone-500">02</div>
+                  <h3 class="text-base font-bold text-stone-200">첫 패킷에 실리는 사이트 이름(SNI)</h3>
+                  <p class="mt-1 text-xs leading-relaxed text-stone-400 sm:text-[13px]">
+                    HTTPS로 연결해도, 맨 처음 보내는 패킷(ClientHello)에는 어느 사이트에 가는지 이름(SNI)이 그대로 들어 있습니다.
+                  </p>
+                </div>
+
+                <!-- Step 03 -->
+                <div onclick="scrollToStep(3)" id="step-3"
+                     class="step-item cursor-pointer border-l-2 border-stone-800 pl-4 py-2 opacity-50 hover:opacity-85 transition-all">
+                  <div class="font-mono text-[11px] font-bold text-stone-500">03</div>
+                  <h3 class="text-base font-bold text-stone-200">감청 장비는 이 둘을 읽습니다</h3>
+                  <p class="mt-1 text-xs leading-relaxed text-stone-400 sm:text-[13px]">
+                    감청 장비(DPI)는 DNS와 SNI를 읽어 어디에 가는지 알아내고, 필요하면 접속을 끊거나 경고 페이지로 돌립니다.
+                  </p>
+                </div>
+
+                <!-- Step 04 -->
+                <div onclick="scrollToStep(4)" id="step-4"
+                     class="step-item cursor-pointer border-l-2 border-stone-800 pl-4 py-2 opacity-50 hover:opacity-85 transition-all">
+                  <div class="font-mono text-[11px] font-bold text-stone-500">04</div>
+                  <h3 class="text-base font-bold text-stone-200">DNS는 암호화(DoH)로</h3>
+                  <p class="mt-1 text-xs leading-relaxed text-stone-400 sm:text-[13px]">
+                    로컬 프록시가 시작되면 DNS 질의를 Cloudflare·Google 같은 서버에 HTTPS(RFC 8484)로 암호화해 묻습니다. 중간에서는 내용을 읽을 수 없습니다.
+                  </p>
+                </div>
+
+                <!-- Step 05 -->
+                <div onclick="scrollToStep(5)" id="step-5"
+                     class="step-item cursor-pointer border-l-2 border-stone-800 pl-4 py-2 opacity-50 hover:opacity-85 transition-all">
+                  <div class="font-mono text-[11px] font-bold text-stone-500">05</div>
+                  <h3 class="text-base font-bold text-stone-200">SNI는 조각내서</h3>
+                  <p class="mt-1 text-xs leading-relaxed text-stone-400 sm:text-[13px]">
+                    사이트 이름이 든 부분만 여러 조각으로 나눠 보냅니다. 접속 자체는 평소와 같고 이름 부분만 처리하므로 속도 저하가 거의 없습니다.
+                  </p>
+                </div>
+
+                <!-- Step 06 -->
+                <div onclick="scrollToStep(6)" id="step-6"
+                     class="step-item cursor-pointer border-l-2 border-stone-800 pl-4 py-2 opacity-50 hover:opacity-85 transition-all">
+                  <div class="font-mono text-[11px] font-bold text-stone-500">06</div>
+                  <h3 class="text-base font-bold text-stone-200">드라이버 없이 ARM64에서도 완벽 동작</h3>
+                  <p class="mt-1 text-xs leading-relaxed text-stone-400 sm:text-[13px]">
+                    WinDivert 커널 드라이버 대신 127.0.0.1 로컬 프록시 방식을 사용하여, ARM64 윈도우(서피스, 스냅드래곤 X)에서도 호환성 오류 없이 바로 동작합니다.
+                  </p>
+                </div>
+              </div>
+
+              <!-- 바로 다음 섹션으로 건너뛰기 링크 -->
+              <div class="mt-4 flex justify-end">
+                <a href="#features" class="inline-flex items-center gap-1 text-xs font-medium text-stone-400 hover:text-goldBright transition-colors">
+                  설명 건너뛰기 ↓
+                </a>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. 주요 기능 & 4가지 SNI 파편화 모드 비교 섹션 -->
+  <section id="features" class="border-b border-stone-800/70 py-20 sm:py-24">
+    <div class="mx-auto max-w-6xl px-4 sm:px-6">
+      
+      <!-- 섹션 헤더 -->
+      <div class="max-w-2xl">
+        <span class="text-xs font-bold uppercase tracking-widest text-goldAccent">ARCHITECTURE & FEATURES</span>
+        <h2 class="mt-2 text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+          ARM64 환경을 위해 새로 설계된<br />가볍고 투명한 구조
+        </h2>
+        <p class="mt-3 text-stone-400">
+          외부 라이브러리나 커널 드라이버 없이 Python 표준 라이브러리만으로 구현되어 보안과 안정성을 모두 잡았습니다.
+        </p>
+      </div>
+
+      <!-- 4대 핵심 기능 카드 그리드 -->
+      <div class="mt-12 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+        <!-- 카드 1 -->
+        <div class="rounded-2xl border border-stone-800 bg-bgCard p-6 transition-all hover:border-goldAccent/45 hover:bg-bgCardHover">
+          <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-goldAccent/15 text-goldAccent">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
+            </svg>
+          </div>
+          <h3 class="mt-4 text-base font-bold text-white">ARM64 네이티브 호환</h3>
+          <p class="mt-2 text-sm leading-relaxed text-stone-400">
+            커널 드라이버(WinDivert) 충돌이 발생하던 Windows on ARM 환경에서도 로컬 프록시(127.0.0.1:8080) 방식으로 매끄럽게 작동합니다.
+          </p>
+        </div>
+
+        <!-- 카드 2 -->
+        <div class="rounded-2xl border border-stone-800 bg-bgCard p-6 transition-all hover:border-goldAccent/45 hover:bg-bgCardHover">
+          <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+            </svg>
+          </div>
+          <h3 class="mt-4 text-base font-bold text-white">커스텀 암호화 DNS (DoH)</h3>
+          <p class="mt-2 text-sm leading-relaxed text-stone-400">
+            Cloudflare(1.1.1.1), Google(8.8.8.8), Quad9, AdGuard 프리셋은 물론 사용자 지정 DoH URL과 부트스트랩 IP 직접 입력을 지원합니다.
+          </p>
+        </div>
+
+        <!-- 카드 3 -->
+        <div class="rounded-2xl border border-stone-800 bg-bgCard p-6 transition-all hover:border-goldAccent/45 hover:bg-bgCardHover">
+          <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+            </svg>
+          </div>
+          <h3 class="mt-4 text-base font-bold text-white">시스템 트레이 & 자동 복구</h3>
+          <p class="mt-2 text-sm leading-relaxed text-stone-400">
+            트레이 아이콘 원클릭 토글, 더블클릭 창 열기, 부팅 시 자동 실행을 지원하며 프로그램 종료 시 윈도우 프록시 설정을 안전하게 원복합니다.
+          </p>
+        </div>
+
+        <!-- 카드 4 -->
+        <div class="rounded-2xl border border-stone-800 bg-bgCard p-6 transition-all hover:border-goldAccent/45 hover:bg-bgCardHover">
+          <div class="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-500/15 text-orange-400">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+            </svg>
+          </div>
+          <h3 class="mt-4 text-base font-bold text-white">제로 로그 개인정보 보호</h3>
+          <p class="mt-2 text-sm leading-relaxed text-stone-400">
+            접속 기록은 화면(메모리)에만 표시될 뿐 디스크에 저장되거나 외부로 전송되지 않습니다. 설정값만 로컬 AppData에 저장됩니다.
+          </p>
+        </div>
+      </div>
+
+      <!-- 4가지 SNI 파편화 모드 인터랙티브 비교 패널 -->
+      <div id="fragmentation" class="mt-16 rounded-2xl border border-stone-800 bg-[#14110c] p-6 sm:p-8">
+        <div class="flex flex-col justify-between gap-4 border-b border-stone-800 pb-6 md:flex-row md:items-end">
+          <div>
+            <span class="text-xs font-bold text-goldAccent">4 FRAGMENTATION MODES</span>
+            <h3 class="mt-1 text-2xl font-extrabold text-white">통신사 환경에 맞춘 4가지 SNI 파편화 모드</h3>
+            <p class="mt-1.5 text-sm text-stone-400">
+              모드를 선택해 TLS ClientHello 패킷이 어떻게 조각나서 전송되는지 직접 확인해 보세요.
+            </p>
+          </div>
+          <div class="text-xs font-mono text-stone-400">
+            조각 간 지연(delay): <span class="text-goldBright">0 ~ 300ms 조절 가능</span>
+          </div>
+        </div>
+
+        <!-- 모드 선택 탭 버튼들 -->
+        <div class="mt-6 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <button onclick="selectFragMode('middle')" id="frag-btn-middle"
+                  class="frag-tab-btn rounded-xl border border-goldAccent bg-goldAccent/15 px-4 py-3 text-left transition-all">
+            <div class="text-xs font-bold text-goldAccent">MODE 01</div>
+            <div class="mt-0.5 text-sm font-bold text-white">기본 (추천)</div>
+          </button>
+
+          <button onclick="selectFragMode('chunk')" id="frag-btn-chunk"
+                  class="frag-tab-btn rounded-xl border border-stone-800 bg-[#1a160f] px-4 py-3 text-left transition-all hover:border-stone-700">
+            <div class="text-xs font-bold text-stone-400">MODE 02</div>
+            <div class="mt-0.5 text-sm font-bold text-stone-200">다중 분할</div>
+          </button>
+
+          <button onclick="selectFragMode('first1')" id="frag-btn-first1"
+                  class="frag-tab-btn rounded-xl border border-stone-800 bg-[#1a160f] px-4 py-3 text-left transition-all hover:border-stone-700">
+            <div class="text-xs font-bold text-stone-400">MODE 03</div>
+            <div class="mt-0.5 text-sm font-bold text-stone-200">앞 1바이트 분할</div>
+          </button>
+
+          <button onclick="selectFragMode('record')" id="frag-btn-record"
+                  class="frag-tab-btn rounded-xl border border-stone-800 bg-[#1a160f] px-4 py-3 text-left transition-all hover:border-stone-700">
+            <div class="text-xs font-bold text-stone-400">MODE 04</div>
+            <div class="mt-0.5 text-sm font-bold text-stone-200">TLS 레코드 분할</div>
+          </button>
+        </div>
+
+        <!-- 선택된 모드 상세 설명 및 시각적 패킷 조각 미리보기 -->
+        <div class="mt-6 rounded-xl border border-stone-800/90 bg-[#0d0a07] p-5 sm:p-6">
+          <div class="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-center">
+            <div class="lg:col-span-6">
+              <div class="inline-flex items-center gap-2 rounded-md bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-goldBright" id="fragBadge">
+                기본값 · 대부분의 환경 권장
+              </div>
+              <h4 id="fragTitle" class="mt-3 text-lg font-bold text-white">기본 (추천) — 도메인 이름 한가운데 2조각 분할</h4>
+              <p id="fragDesc" class="mt-2 text-sm leading-relaxed text-stone-300">
+                ClientHello 패킷 내부의 SNI 호스트명 오프셋을 정확히 계산하여 도메인 이름의 정중앙에서 TCP 세그먼트를 2조각으로 나누어 전송합니다. 속도 저하가 거의 없으며 호환성이 가장 뛰어납니다.
+              </p>
+            </div>
+
+            <!-- 패킷 시각화 영역 -->
+            <div class="lg:col-span-6">
+              <div class="rounded-xl border border-stone-800 bg-[#16120c] p-4">
+                <div class="mb-2.5 flex items-center justify-between text-[11px] text-stone-400">
+                  <span>전송 패킷 구조 시뮬레이션 (목표: <code class="text-stone-200">www.example.com</code>)</span>
+                  <span id="fragCountLabel" class="font-mono text-emerald-400">2 TCP Segments</span>
+                </div>
+                <div id="fragVisualContainer" class="flex flex-wrap items-center gap-2 font-mono text-xs">
+                  <!-- JS로 동적 렌더링 -->
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- 5. 자주 묻는 질문 (FAQ) 섹션 -->
+  <section id="faq" class="py-20 sm:py-24">
+    <div class="mx-auto max-w-4xl px-4 sm:px-6">
+      <div class="text-center">
+        <span class="text-xs font-bold uppercase tracking-widest text-goldAccent">FAQ & TROUBLESHOOTING</span>
+        <h2 class="mt-2 text-3xl font-extrabold tracking-tight text-white sm:text-4xl">자주 묻는 질문</h2>
+        <p class="mt-3 text-sm text-stone-400 sm:text-base">
+          사용 중 궁금한 점이나 브라우저 설정 방법을 확인하세요.
+        </p>
+      </div>
+
+      <div class="mt-12 space-y-3.5">
+        <!-- FAQ 1 -->
+        <div class="rounded-xl border border-stone-800 bg-bgCard overflow-hidden">
+          <button onclick="toggleFaq(1)" class="flex w-full items-center justify-between px-6 py-4 text-left font-bold text-white hover:bg-bgCardHover transition-colors">
+            <span>Q. 원본 시크릿DNS와 어떤 점이 다른가요?</span>
+            <svg id="faq-icon-1" class="h-5 w-5 text-stone-400 transition-transform duration-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+            </svg>
+          </button>
+          <div id="faq-body-1" class="hidden border-t border-stone-800/80 px-6 py-4 text-sm leading-relaxed text-stone-300">
+            원본 시크릿DNS는 WinDivert 커널 드라이버를 사용해 패킷을 가로채기 때문에 x86/x64 윈도우에서는 매우 빠르지만, 서피스 프로나 스냅드래곤 X 탑재 노트북 같은 <strong>Windows ARM64 환경</strong>에서는 드라이버 서명·아키텍처 문제로 실행되지 않습니다. <strong>시크릿DNS ARM버전</strong>은 드라이버 대신 순수 Python 표준 라이브러리 기반의 로컬 프록시(127.0.0.1) 방식을 사용하여 ARM64에서도 오류 없이 동작하도록 제작된 비공식 개인 제작물입니다.
+          </div>
+        </div>
+
+        <!-- FAQ 2 -->
+        <div class="rounded-xl border border-stone-800 bg-bgCard overflow-hidden">
+          <button onclick="toggleFaq(2)" class="flex w-full items-center justify-between px-6 py-4 text-left font-bold text-white hover:bg-bgCardHover transition-colors">
+            <span>Q. Chrome이나 Edge에서 일부 사이트가 간헐적으로 안 열립니다.</span>
+            <svg id="faq-icon-2" class="h-5 w-5 text-stone-400 transition-transform duration-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+            </svg>
+          </button>
+          <div id="faq-body-2" class="hidden border-t border-stone-800/80 px-6 py-4 text-sm leading-relaxed text-stone-300">
+            최신 브라우저의 <strong>QUIC(HTTP/3)</strong> 프로토콜은 UDP를 사용하므로 일반 HTTP/HTTPS 로컬 프록시를 우회할 수 있습니다.<br />
+            브라우저 주소창에 <code class="rounded bg-stone-800 px-1.5 py-0.5 font-mono text-goldBright">chrome://flags/#enable-quic</code> (Edge는 <code class="rounded bg-stone-800 px-1.5 py-0.5 font-mono text-goldBright">edge://flags/#enable-quic</code>)를 입력해 <strong>Experimental QUIC protocol</strong>을 <strong>Disabled</strong>로 변경하시면 100% 프록시를 거쳐 안정적으로 작동합니다.
+          </div>
+        </div>
+
+        <!-- FAQ 3 -->
+        <div class="rounded-xl border border-stone-800 bg-bgCard overflow-hidden">
+          <button onclick="toggleFaq(3)" class="flex w-full items-center justify-between px-6 py-4 text-left font-bold text-white hover:bg-bgCardHover transition-colors">
+            <span>Q. 기본 파편화 모드로도 접속이 안 되는 사이트는 어떻게 하나요?</span>
+            <svg id="faq-icon-3" class="h-5 w-5 text-stone-400 transition-transform duration-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+            </svg>
+          </button>
+          <div id="faq-body-3" class="hidden border-t border-stone-800/80 px-6 py-4 text-sm leading-relaxed text-stone-300">
+            프로그램의 <strong>[SNI 파편화]</strong> 탭에서 <strong>기본 → 다중 분할 → 앞 1바이트 분할 → TLS 레코드 분할</strong> 순서로 모드를 변경해 보세요. 또한 조각 사이 대기 시간을 <code class="text-goldBright">50ms ~ 100ms</code>로 늘리면 DPI 장비가 패킷을 재조립하지 못하게 하는 데 큰 도움이 됩니다. 변경 즉시 실시간 적용되므로 재시작할 필요가 없습니다.
+          </div>
+        </div>
+
+        <!-- FAQ 4 -->
+        <div class="rounded-xl border border-stone-800 bg-bgCard overflow-hidden">
+          <button onclick="toggleFaq(4)" class="flex w-full items-center justify-between px-6 py-4 text-left font-bold text-white hover:bg-bgCardHover transition-colors">
+            <span>Q. 프로그램을 강제 종료했는데 인터넷이 안 될 때는 어떻게 복구하나요?</span>
+            <svg id="faq-icon-4" class="h-5 w-5 text-stone-400 transition-transform duration-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+            </svg>
+          </button>
+          <div id="faq-body-4" class="hidden border-t border-stone-800/80 px-6 py-4 text-sm leading-relaxed text-stone-300">
+            정상 종료나 윈도우 로그오프 시에는 <code class="font-mono text-stone-200">atexit</code> 및 <code class="font-mono text-stone-200">WM_ENDSESSION</code> 훅을 통해 시스템 프록시가 자동 해제됩니다. 만약 작업 관리자 등에서 강제 종료했다면, 프로그램을 한 번 다시 켰다가 끄거나 Windows <strong>[설정 → 네트워크 및 인터넷 → 프록시]</strong>에서 '프록시 서버 사용'을 끄시면 즉시 복구됩니다.
+          </div>
+        </div>
+
+        <!-- FAQ 5 -->
+        <div class="rounded-xl border border-stone-800 bg-bgCard overflow-hidden">
+          <button onclick="toggleFaq(5)" class="flex w-full items-center justify-between px-6 py-4 text-left font-bold text-white hover:bg-bgCardHover transition-colors">
+            <span>Q. 한계점에는 어떤 것들이 있나요?</span>
+            <svg id="faq-icon-5" class="h-5 w-5 text-stone-400 transition-transform duration-200" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+            </svg>
+          </button>
+          <div id="faq-body-5" class="hidden border-t border-stone-800/80 px-6 py-4 text-sm leading-relaxed text-stone-300">
+            · 목적지 IP 주소 자체를 라우팅 단계에서 차단하는 경우에는 우회할 수 없습니다.<br />
+            · Windows 시스템 프록시 설정을 무시하고 직접 통신하는 일부 게임이나 전용 클라이언트에는 적용되지 않을 수 있습니다.
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. 푸터 -->
+  <footer class="border-t border-stone-800/80 bg-[#080604] py-12">
+    <div class="mx-auto max-w-6xl px-4 sm:px-6">
+      <div class="flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="text-base font-extrabold text-white">시크릿DNS ARM버전 (비공식)</span>
+            <span class="rounded bg-stone-800 px-2 py-0.5 font-mono text-xs text-goldAccent">v1.0</span>
+          </div>
+          <p class="mt-2 text-xs text-stone-400">
+            개발자: <strong class="text-stone-300">고기를 굽는 마술사</strong> &nbsp;|&nbsp; 본 프로그램은 길호넷(원본 시크릿DNS 제작사)과 무관한 비공식 개인 제작물입니다.
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-4 text-xs text-stone-400">
+          <a href="https://secretdns.kilho.net/" target="_blank" rel="noopener noreferrer" class="hover:text-goldBright transition-colors">
+            원본 시크릿DNS 공식 사이트 (secretdns.kilho.net) ↗
+          </a>
+          <button onclick="openDownloadModal()" class="font-semibold text-goldAccent hover:underline">
+            다운로드 및 실행 안내
+          </button>
+        </div>
+      </div>
+    </div>
+  </footer>
+
+  <!-- 다운로드 및 실행 안내 모달 -->
+  <div id="downloadModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div class="relative w-full max-w-lg overflow-hidden rounded-2xl border border-stone-700 bg-[#16120c] shadow-2xl">
+      <!-- 모달 헤더 -->
+      <div class="flex items-center justify-between border-b border-stone-800 px-6 py-4">
+        <div class="flex items-center gap-2.5">
+          <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-goldAccent/20 text-goldAccent font-bold">↓</span>
+          <h3 class="text-lg font-extrabold text-white">시크릿DNS ARM버전 (v1.0) 다운로드</h3>
+        </div>
+        <button onclick="closeDownloadModal()" class="rounded-lg p-1 text-stone-400 hover:bg-stone-800 hover:text-white">
+          <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- 모달 본문 -->
+      <div class="p-6 space-y-4">
+        <div class="rounded-xl border border-goldAccent/35 bg-goldAccent/10 p-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <div class="text-sm font-bold text-white">secret_dns_arm.py (단일 Python 스크립트)</div>
+              <div class="mt-0.5 text-xs text-stone-300">Windows 10/11 (ARM64 & x64) · 외부 패키지 설치 불필요</div>
+            </div>
+            <span class="rounded-md bg-goldAccent/20 px-2.5 py-1 font-mono text-xs font-bold text-goldBright">v1.0</span>
+          </div>
+          <p class="mt-2.5 text-xs leading-relaxed text-stone-300">
+            Python 3 표준 라이브러리(<code class="text-goldBright">tkinter</code>, <code class="text-goldBright">socketserver</code>, <code class="text-goldBright">ssl</code>, <code class="text-goldBright">ctypes</code>)만으로 작성되어 별도의 <code class="text-stone-200">pip install</code> 없이 즉시 실행됩니다.
+          </p>
+        </div>
+
+        <!-- 실행 방법 안내 -->
+        <div>
+          <div class="mb-1.5 flex items-center justify-between text-xs font-bold text-stone-300">
+            <span>터미널 실행 및 단일 EXE 빌드 명령어</span>
+            <button onclick="copyCommand()" id="copyBtn" class="text-goldAccent hover:underline">명령어 복사</button>
+          </div>
+          <div class="rounded-xl border border-stone-800 bg-[#0b0906] p-3.5 font-mono text-xs text-stone-300 space-y-1.5">
+            <div class="text-stone-500"># 1. 콘솔 창 없이 바로 GUI 실행</div>
+            <div class="text-emerald-400">pythonw secret_dns_arm.py</div>
+            <div class="pt-1 text-stone-500"># 2. (선택) PyInstaller로 단일 실행 파일(.exe) 패키징</div>
+            <div class="text-goldBright">pyinstaller --noconsole --onefile secret_dns_arm.py</div>
+          </div>
+        </div>
+
+        <!-- 면책 조항 -->
+        <div class="rounded-lg bg-stone-900/90 p-3 text-[11px] leading-relaxed text-stone-400">
+          <strong class="text-stone-200">면책 및 출처 안내:</strong> 시크릿DNS ARM은 길호넷에서 만든 앱이 아니며, <strong class="text-goldBright">고기를 굽는 마술사</strong> 개인이 만든 비공식 앱입니다. 일반 x86/x64 PC 버전은 <a href="https://secretdns.kilho.net/" target="_blank" rel="noopener noreferrer" class="text-goldAccent underline">길호넷 공식 홈페이지(secretdns.kilho.net)</a>에서 다운로드해 주십시오.
+        </div>
+      </div>
+
+      <!-- 모달 푸터 -->
+      <div class="flex items-center justify-end gap-2.5 border-t border-stone-800 bg-[#100d09] px-6 py-3.5">
+        <a href="https://drive.google.com/file/d/1WlY7raH4dmuUt9Xqmq64t3hvdCzawYr5/view?usp=drive_link" target="_blank" rel="noopener noreferrer" class="gold-btn-glow rounded-lg bg-goldAccent px-4 py-2 text-xs font-bold text-stone-950 hover:bg-goldBright">
+          다운로드
+        </a>
+        <button onclick="closeDownloadModal()" class="rounded-lg border border-stone-700 px-4 py-2 text-xs font-semibold text-stone-300 hover:bg-stone-800">
+          닫기
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 인터랙티브 스크립트 -->
+  <script>
+    // 1. 히어로 우측 GUI 목업 인터랙티브 토글
+    let mockupRunning = true;
+    function toggleMockupApp() {
+      mockupRunning = !mockupRunning;
+      const circle = document.getElementById('mockupToggleCircle');
+      const circleText = document.getElementById('mockupCircleText');
+      const statusLabel = document.getElementById('mockupStatusLabel');
+      const actionBtn = document.getElementById('mockupActionBtn');
+
+      if (mockupRunning) {
+        circle.style.backgroundColor = '#2e9e4f';
+        circleText.textContent = 'ON';
+        statusLabel.textContent = '보호 중 (127.0.0.1:8080)';
+        statusLabel.className = 'mt-3 text-sm font-bold text-[#4ade80]';
+        actionBtn.textContent = '중지하기';
+        actionBtn.style.backgroundColor = '#c62828';
+      } else {
+        circle.style.backgroundColor = '#78716c';
+        circleText.textContent = 'OFF';
+        statusLabel.textContent = '꺼져 있음';
+        statusLabel.className = 'mt-3 text-sm font-bold text-stone-400';
+        actionBtn.textContent = '시작하기';
+        actionBtn.style.backgroundColor = '#2e7d32';
+      }
+    }
+
+    // 2. 원리 섹션 인터랙티브 패킷 시뮬레이터 & 01~06 단계 연동
+    let simProtected = false;
+    let activeStep = 1;
+
+    function updateSimulatorUI() {
+      const dot = document.getElementById('simStatusDot');
+      const title = document.getElementById('simStatusTitle');
+      const stepChip = document.getElementById('simStepChip');
+      const toggleBtn = document.getElementById('simToggleBtn');
+      const toggleText = document.getElementById('simToggleText');
+      const lockIcon = document.getElementById('simLockIcon');
+      const clientSub = document.getElementById('simClientSub');
+      const dpiBox = document.getElementById('dpiBox');
+      const dpiEye = document.getElementById('dpiEyeIcon');
+      const dpiBadge = document.getElementById('dpiBadgeText');
+      const dnsNode = document.getElementById('simDnsNode');
+      const dnsNodeTitle = document.getElementById('simDnsNodeTitle');
+      const pktDns = document.getElementById('packetDns');
+      const pktSni = document.getElementById('packetSni');
+      const trackDns = document.getElementById('trackDns');
+      const trackSni = document.getElementById('trackSni');
+      const sumDns = document.getElementById('summaryDnsView');
+      const sumSni = document.getElementById('summarySniView');
+      const stepIndicator = document.getElementById('scrollStepIndicator');
+
+      stepChip.textContent = `STEP 0${activeStep}`;
+      stepIndicator.textContent = `${activeStep} / 6 단계`;
+
+      // 현재 단계에 맞춰 DNS/SNI 트랙 강조 표시
+      const focusDns = (activeStep === 1 || activeStep === 4);
+      const focusSni = (activeStep === 2 || activeStep === 5);
+      trackDns.style.opacity = focusSni ? '0.35' : '1';
+      pktDns.style.opacity = focusSni ? '0.45' : '1';
+      trackSni.style.opacity = focusDns ? '0.35' : '1';
+      pktSni.style.opacity = focusDns ? '0.45' : '1';
+
+      if (simProtected) {
+        // 시크릿DNS ARM 실행 중 (노란빛/골드 테마 적용)
+        dot.className = 'h-2.5 w-2.5 rounded-full bg-goldAccent shadow-[0_0_8px_#fbbf24]';
+        title.textContent = '시크릿DNS ARM 실행 중';
+        toggleBtn.className = 'inline-flex items-center gap-2 rounded-lg border border-amber-500/60 bg-amber-500/15 px-3.5 py-1.5 text-xs font-bold text-goldBright transition-all hover:bg-amber-500/25';
+        toggleText.textContent = '실행 중';
+        lockIcon.innerHTML = '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path>';
+        lockIcon.className = 'h-3.5 w-3.5 text-goldAccent';
+
+        clientSub.textContent = '127.0.0.1:8080';
+        clientSub.className = 'mt-0.5 font-mono text-[10px] leading-tight text-goldBright';
+
+        dpiBox.className = 'flex h-full w-full flex-col items-center justify-between rounded-xl border border-dashed border-stone-600/80 bg-stone-800/20 px-2 py-2.5 transition-colors duration-300';
+        dpiEye.className = 'h-3.5 w-3.5 shrink-0 text-stone-400 transition-colors';
+        dpiBadge.className = 'rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-goldBright';
+        dpiBadge.textContent = '우회 통과 성공';
+
+        dnsNode.className = 'w-full rounded-xl border border-goldAccent/55 bg-[#241c0f] p-2.5 text-center shadow-lg transition-colors';
+        dnsNodeTitle.textContent = 'Cloudflare (DoH)';
+        dnsNodeTitle.className = 'text-[11px] font-bold text-goldBright sm:text-xs';
+
+        pktDns.className = 'packet-animate-dns pointer-events-none absolute top-[31%] z-30 whitespace-nowrap rounded-md border border-goldAccent/70 bg-[#261d0e] px-2 py-0.5 font-mono text-[10px] font-semibold text-goldBright shadow-lg sm:px-2.5 sm:py-1 sm:text-[11px]';
+        pktDns.textContent = '🔒 a9f3-cle0';
+
+        pktSni.className = 'packet-animate-sni pointer-events-none absolute top-[69%] z-30 whitespace-nowrap rounded-md border border-emerald-500/70 bg-[#0f241b] px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-300 shadow-lg sm:px-2.5 sm:py-1 sm:text-[11px]';
+        pktSni.textContent = 'exa | mple.com';
+
+        sumDns.className = 'text-goldBright';
+        sumDns.textContent = '암호문 — 읽을 수 없음 (DoH)';
+        sumSni.className = 'text-emerald-400';
+        sumSni.textContent = 'exa | mple.com — 이름 확인 안 됨';
+      } else {
+        // 일반 연결
+        dot.className = 'h-2.5 w-2.5 rounded-full bg-red-500 shadow-[0_0_8px_#ef4444]';
+        title.textContent = '일반 연결';
+        toggleBtn.className = 'inline-flex items-center gap-2 rounded-lg border border-stone-700 bg-stone-800/90 px-3.5 py-1.5 text-xs font-bold text-stone-300 transition-all hover:border-amber-500/50';
+        toggleText.textContent = '실행하기';
+        lockIcon.innerHTML = '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 9.9-1"></path>';
+        lockIcon.className = 'h-3.5 w-3.5 text-stone-400';
+
+        clientSub.textContent = 'IP 203.0.113.7';
+        clientSub.className = 'mt-0.5 font-mono text-[10px] leading-tight text-stone-400';
+
+        dpiBox.className = 'flex h-full w-full flex-col items-center justify-between rounded-xl border border-dashed border-red-500/45 bg-red-500/[0.03] px-2 py-2.5 transition-colors duration-300';
+        dpiEye.className = 'h-3.5 w-3.5 shrink-0 text-red-400 transition-colors';
+        dpiBadge.className = 'rounded bg-red-500/20 px-2 py-0.5 text-[10px] font-semibold text-red-300';
+        dpiBadge.textContent = '평문 노출됨';
+
+        dnsNode.className = 'w-full rounded-xl border border-stone-700/90 bg-[#19150f] p-2.5 text-center shadow-lg transition-colors';
+        dnsNodeTitle.textContent = '평소 DNS 서버';
+        dnsNodeTitle.className = 'text-[11px] font-bold text-stone-200 sm:text-xs';
+
+        pktDns.className = 'packet-animate-dns pointer-events-none absolute top-[31%] z-30 whitespace-nowrap rounded-md border border-red-500/70 bg-[#1f1215] px-2 py-0.5 font-mono text-[10px] font-semibold text-red-300 shadow-lg sm:px-2.5 sm:py-1 sm:text-[11px]';
+        pktDns.textContent = 'example.com ?';
+
+        pktSni.className = 'packet-animate-sni pointer-events-none absolute top-[69%] z-30 whitespace-nowrap rounded-md border border-red-500/70 bg-[#1f1215] px-2 py-0.5 font-mono text-[10px] font-semibold text-red-300 shadow-lg sm:px-2.5 sm:py-1 sm:text-[11px]';
+        pktSni.textContent = 'SNI: example.com';
+
+        sumDns.className = 'text-red-400';
+        sumDns.textContent = 'example.com — 그대로 읽힘';
+        sumSni.className = 'text-red-400';
+        sumSni.textContent = 'example.com — 그대로 읽힘';
+      }
+    }
+
+    function toggleSimMode() {
+      simProtected = !simProtected;
+      const targetStep = simProtected ? 4 : 1;
+      if (window.innerWidth >= 1024) {
+        scrollToStep(targetStep);
+      } else {
+        selectStep(targetStep);
+      }
+    }
+
+    function selectStep(stepNum) {
+      activeStep = stepNum;
+      simProtected = stepNum >= 4;
+      updateSimulatorUI();
+
+      for (let i = 1; i <= 6; i++) {
+        const el = document.getElementById(`step-${i}`);
+        const numEl = el.querySelector('div');
+        const titleEl = el.querySelector('h3');
+
+        if (i === stepNum) {
+          const accentBorder = i >= 4 ? 'border-goldAccent' : 'border-red-500';
+          const accentText = i >= 4 ? 'text-goldAccent' : 'text-red-400';
+          el.className = `step-item cursor-pointer border-l-2 ${accentBorder} pl-4 py-2 opacity-100 transition-all`;
+          numEl.className = `font-mono text-[11px] font-bold ${accentText}`;
+          titleEl.className = 'text-base font-bold text-white';
+        } else {
+          el.className = 'step-item cursor-pointer border-l-2 border-stone-800 pl-4 py-2 opacity-50 hover:opacity-85 transition-all';
+          numEl.className = 'font-mono text-[11px] font-bold text-stone-500';
+          titleEl.className = 'text-base font-bold text-stone-200';
+        }
+      }
+    }
+
+    // 특정 단계 클릭 시 해당 스크롤 지점으로 부드럽게 이동
+    function scrollToStep(stepNum) {
+      selectStep(stepNum);
+      if (window.innerWidth < 1024) return;
+
+      const track = document.getElementById('principleScrollTrack');
+      const rect = track.getBoundingClientRect();
+      const trackTop = window.scrollY + rect.top;
+      const scrollableDistance = track.offsetHeight - window.innerHeight;
+      if (scrollableDistance <= 0) return;
+
+      const targetProgress = ((stepNum - 1) + 0.35) / 6;
+      const targetScrollY = trackTop + scrollableDistance * Math.min(0.98, Math.max(0, targetProgress));
+      window.scrollTo({ top: targetScrollY, behavior: 'smooth' });
+    }
+
+    // 스크롤 진행도에 따라 01~06단계 자동 전환
+    function handlePrincipleScroll() {
+      if (window.innerWidth < 1024) return;
+      const track = document.getElementById('principleScrollTrack');
+      if (!track) return;
+
+      const rect = track.getBoundingClientRect();
+      const scrollableDistance = track.offsetHeight - window.innerHeight;
+      if (scrollableDistance <= 0) return;
+
+      const scrolled = -rect.top;
+      const progress = Math.max(0, Math.min(0.999, scrolled / scrollableDistance));
+      const newStep = Math.floor(progress * 6) + 1;
+
+      if (newStep !== activeStep) {
+        selectStep(newStep);
+      }
+    }
+
+    window.addEventListener('scroll', handlePrincipleScroll, { passive: true });
+    window.addEventListener('resize', handlePrincipleScroll, { passive: true });
+
+    // 3. 4가지 SNI 파편화 모드 비교 인터랙션
+    const fragData = {
+      middle: {
+        badge: '기본값 · 대부분의 환경 권장',
+        title: '기본 (추천) — 도메인 이름 한가운데 2조각 분할',
+        desc: 'ClientHello 패킷 내부의 SNI 호스트명 오프셋을 정확히 계산하여 도메인 이름의 정중앙에서 TCP 세그먼트를 2조각으로 나누어 전송합니다. 속도 저하가 거의 없으며 호환성이 가장 뛰어납니다.',
+        count: '2 TCP Segments',
+        chunks: [
+          { label: 'Seg #1', text: '[TLS Header + SNI 앞부분: www.exa]', color: 'border-goldAccent/60 bg-goldAccent/15 text-goldBright' },
+          { label: 'Seg #2', text: '[SNI 뒷부분 + Extensions: mple.com]', color: 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300' }
+        ]
+      },
+      chunk: {
+        badge: '정밀 분할 · 조각 크기(1~20B) 조절 가능',
+        title: '다중 분할 — 도메인 이름을 여러 조각으로 잘게 분할',
+        desc: 'SNI 도메인 구간을 사용자가 지정한 바이트(기본 4바이트) 단위로 잘게 쪼개어 순차 전송합니다. 기본 2조각 분할을 재조립하여 탐지하는 고도화된 검열 장비를 우회할 때 효과적입니다.',
+        count: 'Multi Segments (4B 단위로 분할)',
+        chunks: [
+          { label: 'Seg #1', text: '[Header + www.]', color: 'border-stone-600 bg-stone-800 text-stone-200' },
+          { label: 'Seg #2', text: '[exam]', color: 'border-goldAccent/60 bg-goldAccent/15 text-goldBright' },
+          { label: 'Seg #3', text: '[ple.]', color: 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300' },
+          { label: 'Seg #4', text: '[com + Rest]', color: 'border-orange-500/60 bg-orange-500/15 text-orange-300' }
+        ]
+      },
+      first1: {
+        badge: '초경량 분할 · 단순 DPI 우회',
+        title: '앞 1바이트 분할 — 첫 1바이트만 분리 전송',
+        desc: 'TLS 핸드셰이크의 맨 앞 1바이트(0x16)만 단독 패킷으로 먼저 보내고 나머지 전체 데이터를 이어서 전송합니다. 단순한 패턴 매칭 기반 장비에 매우 빠르게 동작합니다.',
+        count: '2 TCP Segments (1B + Rest)',
+        chunks: [
+          { label: 'Seg #1 (1 Byte)', text: '[0x16]', color: 'border-amber-500/70 bg-amber-500/20 text-amber-300' },
+          { label: 'Seg #2 (나머지 전체)', text: '[0x03 0x01 ... SNI: www.example.com]', color: 'border-goldAccent/60 bg-goldAccent/15 text-goldBright' }
+        ]
+      },
+      record: {
+        badge: '강력 모드 · TLS 레코드 계층 분할',
+        title: 'TLS 레코드 분할 (강력) — TLS 레코드 자체를 둘로 분리',
+        desc: '단순 TCP 세그먼트 분할을 넘어 TLS 레코드 헤더(0x16 + Version + Length)를 새로 생성해 하나의 ClientHello를 두 개의 독립된 TLS 레코드로 쪼개어 보냅니다.',
+        count: '2 TLS Records',
+        chunks: [
+          { label: 'TLS Record #1', text: '[16 03 01 | Len | Handshake + www.exa]', color: 'border-orange-500/60 bg-orange-500/15 text-orange-300' },
+          { label: 'TLS Record #2', text: '[16 03 01 | Len | mple.com + Extensions]', color: 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300' }
+        ]
+      }
+    };
+
+    function selectFragMode(modeKey) {
+      const data = fragData[modeKey];
+      document.getElementById('fragBadge').textContent = data.badge;
+      document.getElementById('fragTitle').textContent = data.title;
+      document.getElementById('fragDesc').textContent = data.desc;
+      document.getElementById('fragCountLabel').textContent = data.count;
+
+      // 탭 버튼 스타일 갱신
+      ['middle', 'chunk', 'first1', 'record'].forEach(k => {
+        const btn = document.getElementById(`frag-btn-${k}`);
+        const sub = btn.querySelector('div:first-child');
+        const main = btn.querySelector('div:last-child');
+        if (k === modeKey) {
+          btn.className = 'frag-tab-btn rounded-xl border border-goldAccent bg-goldAccent/15 px-4 py-3 text-left transition-all';
+          sub.className = 'text-xs font-bold text-goldAccent';
+          main.className = 'mt-0.5 text-sm font-bold text-white';
+        } else {
+          btn.className = 'frag-tab-btn rounded-xl border border-stone-800 bg-[#1a160f] px-4 py-3 text-left transition-all hover:border-stone-700';
+          sub.className = 'text-xs font-bold text-stone-400';
+          main.className = 'mt-0.5 text-sm font-bold text-stone-200';
+        }
+      });
+
+      // 패킷 조각 렌더링
+      const container = document.getElementById('fragVisualContainer');
+      container.innerHTML = data.chunks.map(c => `
+        <div class="flex-1 min-w-[140px] rounded-lg border ${c.color} px-3 py-2">
+          <div class="text-[10px] opacity-75 mb-0.5">${c.label}</div>
+          <div class="font-semibold break-all">${c.text}</div>
+        </div>
+      `).join('');
+    }
+
+    // 4. FAQ 아코디언 토글
+    function toggleFaq(idx) {
+      const body = document.getElementById(`faq-body-${idx}`);
+      const icon = document.getElementById(`faq-icon-${idx}`);
+      const isHidden = body.classList.contains('hidden');
+      if (isHidden) {
+        body.classList.remove('hidden');
+        icon.style.transform = 'rotate(180deg)';
+      } else {
+        body.classList.add('hidden');
+        icon.style.transform = 'rotate(0deg)';
+      }
+    }
+
+    // 5. 다운로드 모달 제어 및 명령어 복사
+    function openDownloadModal() {
+      const modal = document.getElementById('downloadModal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeDownloadModal() {
+      const modal = document.getElementById('downloadModal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    function copyCommand() {
+      const text = 'pythonw secret_dns_arm.py';
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        const btn = document.getElementById('copyBtn');
+        btn.textContent = '복사 완료!';
+        setTimeout(() => { btn.textContent = '명령어 복사'; }, 2000);
+      } catch (e) {}
+      document.body.removeChild(textarea);
+    }
+
+    // 초기화 실행
+    window.addEventListener('DOMContentLoaded', () => {
+      selectStep(1);
+      selectFragMode('middle');
+    });
+  </script>
+</body>
+</html>
